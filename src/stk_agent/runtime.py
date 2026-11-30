@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import importlib.util
 import os
 import shutil
 import struct
@@ -67,12 +68,16 @@ def get_runtime_directory():
 def register_dll_directory():
     if os.name != "nt":
         return []
-    folder = get_runtime_directory()
-    if folder is None:
-        return []
-    handle = os.add_dll_directory(str(folder))
-    _NATIVE_HANDLES.append(handle)
-    return [handle]
+    spec = importlib.util.find_spec('pystk2')
+    bundled = Path(spec.origin).parent / 'stk_agent_native_runtime' if spec and spec.origin else None
+    folders = [bundled] if bundled and bundled.is_dir() else []
+    if not folders:
+        folder = get_runtime_directory()
+        if folder is not None:
+            folders.append(folder)
+    handles = [os.add_dll_directory(str(folder)) for folder in folders]
+    _NATIVE_HANDLES.extend(handles)
+    return handles
 
 
 def install_runtime(source, llvm_bin=None):

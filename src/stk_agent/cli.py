@@ -22,6 +22,7 @@ def parser():
         return c
     d = configured("doctor", "Verificar dependencias y, opcionalmente, el motor real")
     d.add_argument("--engine", action="store_true")
+    d.add_argument("--look-back", action="store_true", help="Verificar vista trasera, controles y RGB en el motor real")
     d.add_argument("--seconds", type=float, default=8)
     d.add_argument("--views", type=int, default=1)
     d.add_argument("--show", action="store_true")
@@ -92,8 +93,11 @@ def main(argv=None):
     try:
         command = args.command
         if command == "doctor":
-            from .diagnostics import package_report, probe
-            result = probe(_settings(args), args.out, args.seconds, args.views, args.show) if args.engine else package_report()
+            from .diagnostics import package_report, probe, probe_look_back
+            if args.look_back and not args.engine:
+                raise ValueError('--look-back requiere --engine')
+            result = (probe_look_back(_settings(args), args.out, args.show) if args.look_back else
+                      probe(_settings(args), args.out, args.seconds, args.views, args.show)) if args.engine else package_report()
         elif command == "assets":
             from .engine import Engine
             with Engine(_settings(args)) as e:
@@ -127,6 +131,8 @@ def main(argv=None):
             result = {"metadata": ep.meta, "rgb_index": args.frame,
                       "frame_id": sample["frame_id"], "next_frame_id": sample["next_frame_id"],
                       "action": sample["action"], "action_sequence": sample["action_sequence"],
+                      "look_back": sample['look_back'], "look_back_sequence": sample['look_back_sequence'],
+                      "camera_mode": sample['camera_mode'], "next_camera_mode": sample['next_camera_mode'],
                       "substeps": sample["substeps"], "phase": sample["phase"],
                       "privileged": state if args.full_state else {
                           "phase": state.get("phase"), "time": state.get("time"),

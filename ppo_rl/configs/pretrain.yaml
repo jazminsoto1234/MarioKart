@@ -1,11 +1,23 @@
-# Etapas 1–2: caché a 15 Hz + AWR-BC y crítico offline
+# Etapas 1–2: caché a 15 Hz + AWR-BC y crítico offline sobre TODO el Drive (35 h, 699 episodios
+# de entrenamiento de 21 grupos; 3 grupos completos van a validación). Ver ppo_rl/ENTRENAMIENTO.md.
 run_name: pretrain
 offline:
-  data_root: data/local
+  data_root: data/drive
   cache_dir: ppo_rl/cache
-  epochs: 30
-  batch_size: 128
-  awr_beta: 2.0
-  awr_warmup_epochs: 3
+  split_file: ppo_rl/cache/split.json   # python -m ppo_rl ingest split ...
+  build_workers: 8          # caché: ~17 s por episodio y proceso → ~30 min
+  epochs: 12                # ~8 min/época a ~4k muestras/s en la RTX 3070
+  batch_size: 256
+  lr: 3.0e-4
+  lr_final_frac: 0.1        # coseno
+  num_workers: 4
+  awr_beta: 1.0             # 47 conductores de nivel variado: β moderado, usa casi todos los datos
+  awr_warmup_epochs: 2      # BC uniforme mientras el crítico converge
+  awr_max_weight: 20.0
+  aux_coef: 0.5             # fuerza al encoder a "ver la pista": línea central a 5–80 m, rumbo, velocidad
+  aug_shift: 4              # RAD: desplazamiento ±4 px
+  aug_color: 0.15           # brillo/contraste ±15 % (pistas con iluminación distinta)
+env:
+  heldout_tracks: []        # las 21 pistas entran (no hay pistas fuera del motor)
 session:
-  max_hours: 2
+  checkpoint_minutes: 15

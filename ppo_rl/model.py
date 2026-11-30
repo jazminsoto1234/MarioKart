@@ -101,7 +101,7 @@ class RunningNorm(nn.Module):
 # ---------------------------------------------------------------- distribución híbrida
 
 class HybridDist:
-    """Gaussiana 2D (steer, lon) + 3 Bernoulli (drift, fire, nitro) con máscara."""
+    """Gaussiana 2D (steer, lon) + 4 Bernoulli (drift, fire, nitro, look_back) con máscara."""
 
     def __init__(self, mu, log_std, logits, mask):
         self.mu, self.log_std, self.raw_logits, self.mask = mu, log_std, logits, mask
@@ -152,6 +152,8 @@ class ActorCritic(nn.Module):
         self.logits = nn.Linear(m.trunk_dim, ACTION_DIM - ACTION_DIM_CONT)
         self.log_std = nn.Parameter(torch.full((ACTION_DIM_CONT,), m.init_log_std))
         self.aux = nn.Linear(m.feature_dim, len(AUX_NAMES))
+        self.stall = nn.Linear(m.feature_dim, 1)     # logit de "el kart está atascado" (para pedir rescate)
+        self.track = nn.Linear(m.feature_dim, 32)    # qué pista es (índice en cfg.env.train_tracks)
         self.critic = mlp([m.feature_dim + ACTION_DIM + privileged_dim(), m.critic_dim, m.critic_dim])
         self.v_head = nn.Linear(m.critic_dim, 1)
         self.priv_norm = RunningNorm(privileged_dim())
@@ -165,7 +167,7 @@ class ActorCritic(nn.Module):
     # grupos de parámetros (lr distinto por grupo)
     def param_groups(self):
         actor = [*self.actor.parameters(), *self.mu.parameters(), *self.logits.parameters(),
-                 self.log_std, *self.aux.parameters()]
+                 self.log_std, *self.aux.parameters(), *self.stall.parameters(), *self.track.parameters()]
         critic = [*self.critic.parameters(), *self.v_head.parameters()]
         return {"encoder": list(self.encoder.parameters()), "actor": actor, "critic": critic}
 
@@ -198,6 +200,37 @@ class ActorCritic(nn.Module):
         if mask is None:
             mask = torch.ones(frames.shape[0], ACTION_DIM - ACTION_DIM_CONT, device=frames.device)
         return self.dist(self.encoder(frames), prev_action, mask).mode()
+
+
+def load_state_compat(model: nn.Module, state: dict) -> list[str]:
+    """Carga un state_dict de una versión con MENOS acciones (p. ej. 5 → 6 al añadir look_back).
+
+    Las capas que crecieron se rellenan: columnas de entrada nuevas a 0 (la red se comporta
+    igual que antes) y la cabeza binaria nueva con sesgo −4 (casi nunca activa hasta que aprenda).
+    Devuelve los nombres de los tensores adaptados."""
+    own, fixed, new = model.state_dict(), [], {}
+    for name, w in state.items():
+        if name not in own:
+            continue
+        tgt = own[name]
+        if w.shape != tgt.shape:
+            if w.ndim != tgt.ndim or any(a > b for a, b in zip(w.shape, tgt.shape)):
+                raise RuntimeError(f"{name}: {tuple(w.shape)} no cabe en {tuple(tgt.shape)}")
+            pad = torch.zeros_like(tgt)
+            if name == "logits.bias":
+                pad.fill_(-4.0)
+            if name == "critic.0.weight":
+                # entrada = [feat, prev_action, priv]: la acción nueva va ENTRE prev_action y priv
+                extra = tgt.shape[1] - w.shape[1]
+                cut = w.shape[1] - privileged_dim()
+                pad[:, :cut], pad[:, cut + extra:] = w[:, :cut], w[:, cut:]
+            else:
+                pad[tuple(slice(0, n) for n in w.shape)] = w.to(pad.dtype)
+            w = pad
+            fixed.append(name)
+        new[name] = w
+    model.load_state_dict(new, strict=False)
+    return fixed
 
 
 def policy_file(model: ActorCritic, cfg: Config) -> dict:

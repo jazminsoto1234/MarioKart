@@ -21,8 +21,9 @@ def _phase_filter(phases):
 
 
 class Episode:
-    def __init__(self, path, validate=True):
+    def __init__(self, path, validate=True, *, include_optional=False):
         self.path = Path(path)
+        self.include_optional = include_optional
         if validate:
             report = validate_episode(self.path, verify_hashes=False)
             if not report['valid']:
@@ -65,13 +66,18 @@ class Episode:
 
     def _sample(self, f, index, before, after, privileged):
         a, b = map(int, self.rgb_tick_ids[index:index+2])
-        seq = f['actions/value'][a:b]
+        look_back = self._look_back(f, a, b)
+        seq = self._actions(f, a, b, look_back)
         result = {
             'observation': before,
             'next_observation': after,
             'action': seq[0].copy(),
             'action_sequence': seq,
-            'action_is_constant': bool(np.all(seq == seq[0])),
+            'look_back': bool(look_back[0]),
+            'look_back_sequence': look_back,
+            'camera_mode': self._camera_mode(f, a),
+            'next_camera_mode': self._camera_mode(f, b),
+            'action_is_constant': bool(np.all(seq == seq[0]) and np.all(look_back == look_back[0])),
             'action_semantics': 'instantaneous_at_frame_id; transition uses entire action_sequence',
             'substeps': b-a,
             'seconds': (b-a) / self.settings['tick_hz'],
@@ -87,6 +93,23 @@ class Episode:
             result['privileged'] = self._state(f, a)
             result['next_privileged'] = self._state(f, b)
         return result
+
+    @staticmethod
+    def _camera_mode(f, tick):
+        return f['frames/camera_mode'][tick].decode('ascii') if 'frames/camera_mode' in f else 'UNKNOWN'
+
+    @staticmethod
+    def _look_back(f, start, stop):
+        if 'actions/look_back' in f:
+            return f['actions/look_back'][start:stop].astype(bool)
+        return np.zeros(stop-start, dtype=bool)
+
+    def _actions(self, f, start, stop, look_back=None):
+        values = f['actions/value'][start:stop]
+        if self.include_optional:
+            look_back = self._look_back(f, start, stop) if look_back is None else look_back
+            values = np.column_stack((values, look_back)).astype(np.float32)
+        return values
 
     def _accept(self, f, index, phases):
         if phases is None:
@@ -127,7 +150,8 @@ class Episode:
             for t in range(self.num_ticks):
                 result = {
                     'frame_id': t,
-                    'action': f['actions/value'][t],
+                    'action': self._actions(f, t, t+1)[0],
+                    'look_back': bool(self._look_back(f, t, t+1)[0]),
                     'phase': self._phase(f, t),
                     'terminated': bool(f['actions/terminated'][t]),
                     'truncated': bool(f['actions/truncated'][t]),
@@ -142,6 +166,8 @@ class Episode:
             'observation': chunk[0]['observation'],
             'next_observation': chunk[-1]['next_observation'],
             'action_sequence': np.concatenate([x['action_sequence'] for x in chunk]),
+            'look_back': chunk[0]['look_back'],
+            'look_back_sequence': np.concatenate([x['look_back_sequence'] for x in chunk]),
             'substeps': sum(x['substeps'] for x in chunk),
             'seconds': sum(x['seconds'] for x in chunk),
             'frame_id': chunk[0]['frame_id'],
@@ -187,16 +213,20 @@ class Episode:
                 seq = [x['action_sequence'] for x in rows]
                 substeps = np.asarray([len(x) for x in seq], np.int64)
                 maxlen = int(substeps.max())
-                padded = np.zeros((length, maxlen, 7), np.float32)
+                padded = np.zeros((length, maxlen, seq[0].shape[1]), np.float32)
+                look_back_padded = np.zeros((length, maxlen), bool)
                 mask = np.zeros((length, maxlen), bool)
                 for i, actions in enumerate(seq):
                     padded[i, :len(actions)] = actions
+                    look_back_padded[i, :len(actions)] = rows[i]['look_back_sequence']
                     mask[i, :len(actions)] = True
                 result = {
                     'observations': np.stack([x['observation'] for x in rows]),
                     'actions': np.stack([x['action'] for x in rows]),
                     'action_sequences': padded,
                     'action_sequence_mask': mask,
+                    'look_back': np.array([x['look_back'] for x in rows]),
+                    'look_back_sequences': look_back_padded,
                     'substeps': substeps,
                     'last_next_observation': rows[-1]['next_observation'],
                     'frame_start': rows[0]['frame_id'],
@@ -220,12 +250,12 @@ def discover_episodes(root):
 
 class DemonstrationDataset:
     """Episode collection; phase filtering never stitches noncontiguous windows."""
-    def __init__(self, root, allowed_sources=('human',), phases=CONTROL_PHASES):
+    def __init__(self, root, allowed_sources=('human',), phases=CONTROL_PHASES, *, include_optional=False):
         self.phases = _phase_filter(phases)
         candidates = discover_episodes(root) if isinstance(root, (str, Path)) else [Path(p) for p in root]
         self.episodes = []
         for path in candidates:
-            ep = Episode(path)
+            ep = Episode(path, include_optional=include_optional)
             if allowed_sources is None or ep.meta.get('source') in allowed_sources:
                 self.episodes.append(ep)
         if not self.episodes:

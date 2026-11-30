@@ -1,3 +1,4 @@
+"""Interfaz humana configurable, sin política automática ni controlador de conducción."""
 from __future__ import annotations
 from copy import deepcopy
 from pathlib import Path
@@ -12,6 +13,7 @@ DEFAULT_KEYBOARD = {
     "acceleration": ["up", "w"],
     "brake": ["down", "s"],
     "fire": ["space"],
+    "look_back": ["b"],
     "rescue": ["r"],
     "drift": ["left shift", "right shift"],
     "nitro": ["left ctrl", "right ctrl"],
@@ -26,6 +28,7 @@ DEFAULT_GAMEPAD = {
     "acceleration_button": 0,
     "brake_button": 1,
     "fire_button": 2,
+    "look_back_button": None,
     "rescue_button": 3,
     "drift_button": 4,
     "nitro_button": 5,
@@ -54,7 +57,7 @@ def _validate_keymap(data):
     result = _merge(DEFAULT_KEYMAP, data)
     kb = result['keyboard']
     gp = result['gamepad']
-    for name in ('steer_left','steer_right','acceleration','brake','fire','rescue','drift','nitro'):
+    for name in ('steer_left','steer_right','acceleration','brake','fire','rescue','drift','nitro','look_back'):
         keys = kb.get(name)
         if isinstance(keys, str):
             keys = [keys]
@@ -66,7 +69,7 @@ def _validate_keymap(data):
         raise ValueError('keyboard.steer_rate_per_second debe ser positivo')
     if not 0 <= gp.get('deadzone', -1) < 1:
         raise ValueError('gamepad.deadzone debe estar en [0,1)')
-    for name in ('steer_axis','acceleration_button','brake_button','fire_button','rescue_button','drift_button','nitro_button'):
+    for name in ('steer_axis','acceleration_button','brake_button','fire_button','rescue_button','drift_button','nitro_button','look_back_button'):
         value = gp.get(name)
         if value is not None and (type(value) is not int or value < 0):
             raise ValueError(f'gamepad.{name} debe ser un entero >=0 o null')
@@ -131,13 +134,13 @@ class HumanUI:
             self.joy = pygame.joystick.Joystick(joystick)
             self.joy.init()
         self.key_codes = {}
-        for name in ('steer_left','steer_right','acceleration','brake','fire','rescue','drift','nitro'):
+        for name in ('steer_left','steer_right','acceleration','brake','fire','rescue','drift','nitro','look_back'):
             try:
                 self.key_codes[name] = [pygame.key.key_code(x) for x in self.keyboard[name]]
             except ValueError as e:
                 raise ValueError(f'Tecla inválida en keyboard.{name}: {self.keyboard[name]}') from e
         self.latch_key_to_action = {}
-        for action in ('fire','rescue','drift','nitro'):
+        for action in ('fire','rescue','drift','nitro','look_back'):
             for code in self.key_codes[action]:
                 self.latch_key_to_action[code] = action
 
@@ -171,7 +174,7 @@ class HumanUI:
                 self.latched.add(self.latch_key_to_action[e.key])
             elif e.type == pg.JOYBUTTONDOWN and self.joy is not None:
                 if getattr(e, 'instance_id', self.joy.get_instance_id()) == self.joy.get_instance_id():
-                    for name in ('fire', 'rescue', 'drift', 'nitro'):
+                    for name in ('fire', 'rescue', 'drift', 'nitro', 'look_back'):
                         if e.button == self.mapping[name+'_button']:
                             self.latched.add(name)
 
@@ -194,7 +197,7 @@ class HumanUI:
         accel = float(self._pressed(keys, self.key_codes['acceleration']))
         brake = self._pressed(keys, self.key_codes['brake'])
         buttons = {name: name in self.latched or self._pressed(keys, self.key_codes[name])
-                   for name in ('fire', 'rescue', 'drift', 'nitro')}
+                   for name in ('fire', 'rescue', 'drift', 'nitro', 'look_back')}
         if self.joy is not None:
             def button(name):
                 index = mp[name+'_button']

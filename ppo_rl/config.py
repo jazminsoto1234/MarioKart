@@ -47,9 +47,11 @@ class ScenarioClass:
     quota: float = 1.0
     num_karts: list[int] = field(default_factory=lambda: [1])
     difficulty: list[int] = field(default_factory=lambda: [0])
-    laps: int = 1
+    laps: int | list[int] = 1         # lista = se sortea por episodio
     reverse_prob: float = 0.5
     random_start_slot: bool = True
+    rivals: int = 0                   # rivales simulados (ppo_rl/rivals.py) en los puestos 0-3, como en la liga
+    start_slots: list[int] = field(default_factory=list)   # si no está vacío, la salida se sortea entre estos puestos
     items: bool = False               # False → fire y nitro enmascarados
     max_seconds: float = 180.0
 
@@ -60,21 +62,35 @@ class EnvConfig:
     render_height: int = 360
     quality: str = "sd"
     tick_hz: int = 60
+    # Las pistas de carrera que trae el motor: el profesor no puede evaluar en otra
+    # (pystk2 no carga add-ons), así que "pista no vista" solo puede ser una de estas en
+    # otro sentido o con otro kart. Por eso se entrena en todas, con reversa y kart aleatorio.
+    # `mines` se excluye: hace caer el simulador nativo en Windows al cargarla, incluso sola
+    # (ppo_rl/analysis/reset_probe.py). Las otras 20 aguantaron 120 reinicios sin caídas.
     train_tracks: list[str] = field(default_factory=lambda: [
-        "lighthouse", "snowmountain", "minigolf", "xr591", "snowtuxpeak",
-        "black_forest", "fortmagma", "olivermath", "cocoa_temple", "zengarden",
-        "hacienda", "scotland", "volcano_island", "candela_city", "abyss",
+        "abyss", "black_forest", "candela_city", "cocoa_temple", "cornfield_crossing",
+        "fortmagma", "gran_paradiso_island", "hacienda", "lighthouse", "minigolf",
+        "olivermath", "ravenbridge_mansion", "sandtrack", "scotland", "snowmountain",
+        "snowtuxpeak", "stk_enterprise", "volcano_island", "xr591", "zengarden",
     ])
-    heldout_tracks: list[str] = field(default_factory=lambda: [
-        "ravenbridge_mansion", "sandtrack", "stk_enterprise", "mines",
-    ])
+    # Peso relativo al sortear pista (1 por defecto). lighthouse es la pista de
+    # configs/evaluation.json del profesor: 5/25 = 20 % de los episodios.
+    track_weights: dict[str, float] = field(default_factory=lambda: {"lighthouse": 5.0})
+    heldout_tracks: list[str] = field(default_factory=list)
     kart: str = "random"
+    # Salida: tick (60 Hz, contado desde el reset) en que se empieza a acelerar durante la
+    # cuenta atrás. Medido con ppo_rl/analysis/start_probe.py. -1 = acelerar solo tras el GO.
+    # El agente de despliegue usa el mismo valor para que el inicio sea idéntico.
+    start_accel_tick: int = -1
     scenarios: list[ScenarioClass] = field(default_factory=lambda: [ScenarioClass()])
     # Rescue por regla (no lo elige la política)
     stuck_seconds: float = 2.5
     stuck_min_progress: float = 1.5   # m en la ventana
     rescue_cooldown: float = 3.0
     brake_threshold: float = -0.15    # lon < umbral → freno
+    # True: la política da el giro "normal" y features.SkidTracker lo convierte al giro del motor
+    # mientras derrapa (el motor comprime el giro a ±[0,2, 0,8] hacia el lado del derrape).
+    skid_remap: bool = False
 
 
 @dataclass
@@ -108,8 +124,12 @@ class PPOConfig:
     ent_coef_disc: float = 0.01
     aux_coef: float = 0.1             # predicción auxiliar de estado privilegiado
     target_kl: float = 0.03           # corta épocas si approx_kl lo supera
+    # False = recompensa cruda, en la misma escala con la que se preentrenó el crítico offline.
     norm_reward: bool = True
     norm_value: bool = True
+    # Al arrancar desde BC, el normalizador de retornos trae `count` = nº de muestras
+    # offline (millones) y casi no se adaptaría a PPO: se recorta a este valor.
+    ret_norm_max_count: float = 20000.0
     # Arranque desde BC (PIRLNav / VPT / DAPG)
     init_checkpoint: str | None = None
     critic_warmup_updates: int = 0    # actor congelado, solo aprende el crítico
@@ -146,8 +166,13 @@ class OfflineConfig:
     device: str = "cuda"
     seed: int = 0
     num_workers: int = 2
+    build_workers: int = 6            # procesos para construir la caché (decodificar video)
     amp: bool = True
     save_every_batches: int = 500
+    # Aumentación (RAD/DrAC): desplazamiento aleatorio ±px y brillo/contraste. Solo en BC.
+    aug_shift: int = 4
+    aug_color: float = 0.15
+    lr_final_frac: float = 0.1        # coseno de lr → lr·frac al final
 
 
 @dataclass
@@ -171,7 +196,7 @@ class EvalConfig:
     num_karts: list[int] = field(default_factory=lambda: [4, 8])     # 3 y 7 rivales
     items: list[bool] = field(default_factory=lambda: [False, True])
     start: list[str] = field(default_factory=lambda: ["random", "last"])
-    track_sets: list[str] = field(default_factory=lambda: ["train", "heldout"])
+    track_sets: list[str] = field(default_factory=lambda: ["train"])
     laps: int = 1
     max_seconds: float = 240.0
     num_envs: int = 4

@@ -6,6 +6,7 @@ keyboard:
   acceleration: [up, w]
   brake: [down, s]
   fire: [space]
+  look_back: [b]
   rescue: [r]
   drift: [left shift, right shift]
   nitro: [left ctrl, right ctrl]
@@ -19,6 +20,7 @@ gamepad:
   acceleration_button: 0
   brake_button: 1
   fire_button: 2
+  look_back_button: null
   rescue_button: 3
   drift_button: 4
   nitro_button: 5

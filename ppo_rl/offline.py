@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import math
 import os
 import shutil
 
@@ -44,6 +45,52 @@ def failure_flags(n: int, events: list[int], window: int) -> np.ndarray:
     return fail
 
 
+def fast_action_blocks(ep: Episode, repeat: int):
+    """Igual que Episode.iter_action_blocks(repeat, privileged=True), pero leyendo el h5 una
+    sola vez en memoria (la versión tick a tick pasaba ~70 % del tiempo en h5py)."""
+    import h5py
+    with h5py.File(ep.path / "data.h5", "r") as f:
+        offs = f["privileged/state_offsets"][:]
+        raw = f["privileged/state_bytes"][:]
+        acts = f["actions/value"][:]
+        term = f["actions/terminated"][:]
+        trunc = f["actions/truncated"][:]
+    ids = [int(x) for x in ep.rgb_tick_ids]
+    cache: dict[int, dict] = {}
+
+    def state(t):
+        if t not in cache:
+            cache.clear() if len(cache) > 4 else None
+            cache[t] = json.loads(raw[offs[t]:offs[t + 1]].tobytes())
+        return cache[t]
+
+    video = ep.frames()
+    try:
+        try:
+            frame = next(video)
+        except StopIteration as e:
+            raise IOError("Video incompleto") from e
+        start_i, ticks = 0, 0
+        obs = frame
+        for i in range(len(ep)):
+            try:
+                frame = next(video)          # frame i+1
+            except StopIteration as e:
+                raise IOError("Video incompleto") from e
+            ticks += ids[i + 1] - ids[i]
+            last = i == len(ep) - 1
+            if ticks >= repeat or last:
+                a, b = ids[start_i], ids[i + 1]
+                yield {"observation": obs, "next_observation": frame,
+                       "action_sequence": acts[a:b], "substeps": b - a,
+                       "frame_id": a, "next_frame_id": b,
+                       "terminated": bool(term[b - 1]), "truncated": bool(trunc[b - 1]),
+                       "privileged": state(a), "next_privileged": state(b)}
+                start_i, ticks, obs = i + 1, 0, frame
+    finally:
+        video.close()
+
+
 def episode_to_arrays(ep: Episode, cfg: Config) -> tuple[dict, dict]:
     """Remuestrea un episodio humano a decision_hz y calcula features, máscara y recompensa."""
     o = cfg.obs
@@ -54,7 +101,7 @@ def episode_to_arrays(ep: Episode, cfg: Config) -> tuple[dict, dict]:
     events, terms_sum = [], {}
     prev = np.zeros(ACTION_DIM, np.float32)
 
-    for block in ep.iter_action_blocks(repeat=repeat, privileged=True):
+    for block in fast_action_blocks(ep, repeat):
         s0, s1 = block["privileged"], block["next_privileged"]
         if s0.get("phase") not in DRIVING_PHASES:
             continue
@@ -101,7 +148,15 @@ def write_shard(arrays: dict, meta: dict, shard_dir: Path):
     for k, v in arrays.items():
         np.save(tmp / f"{k}.npy", v)
     atomic_json(tmp / "meta.json", meta)
-    os.replace(tmp, shard_dir)
+    for attempt in range(10):  # Windows/antivirus puede bloquear la carpeta recién escrita
+        try:
+            os.replace(tmp, shard_dir)
+            return
+        except PermissionError:
+            if attempt == 9:
+                raise
+            import time
+            time.sleep(1.0 + attempt)
 
 
 def episode_paths(cfg: Config) -> list[Path]:
@@ -111,24 +166,47 @@ def episode_paths(cfg: Config) -> list[Path]:
     return discover_episodes(cfg.offline.data_root)
 
 
-def build_cache(cfg: Config, session: Session):
-    """Un shard por episodio; los ya hechos se saltan (reanudable)."""
-    shards = Path(cfg.offline.cache_dir) / "shards"
-    shards.mkdir(parents=True, exist_ok=True)
-    paths = episode_paths(cfg)
-    for n, path in enumerate(paths, 1):
-        if session.should_stop():
-            break
+def _cache_one(args) -> str:
+    """Trabajo de un proceso: un episodio → un shard. Devuelve una línea de log."""
+    path, cfg, shards = args
+    torch.set_num_threads(1)
+    if (shards / Path(path).name / "meta.json").exists():  # la carpeta se llama como el episode_id
+        return ""
+    try:
         ep = Episode(path)
         out = shards / ep.meta["episode_id"]
         if (out / "meta.json").exists():
-            continue
+            return ""
         arrays, meta = episode_to_arrays(ep, cfg)
         write_shard(arrays, meta, out)
-        print(f"[cache] {n}/{len(paths)} {meta['track']}: {meta['steps']} pasos, "
-              f"retorno {meta['return']:.1f}, fallo {meta['fail_frac']:.1%}")
+        return (f"{meta['track']}: {meta['steps']} pasos, retorno {meta['return']:.1f}, "
+                f"fallo {meta['fail_frac']:.1%}")
+    except Exception as e:  # episodio corrupto: se salta, no detiene la noche
+        return f"ERROR {path}: {type(e).__name__}: {e}"
+
+
+def build_cache(cfg: Config, session: Session):
+    """Un shard por episodio, en paralelo; los ya hechos se saltan (reanudable)."""
+    from multiprocessing import get_context
+    shards = Path(cfg.offline.cache_dir) / "shards"
+    shards.mkdir(parents=True, exist_ok=True)
+    paths = episode_paths(cfg)
+    jobs = [(p, cfg, shards) for p in paths]
+    errors = []
+    with get_context("spawn").Pool(max(1, cfg.offline.build_workers)) as pool:
+        for n, line in enumerate(pool.imap_unordered(_cache_one, jobs), 1):
+            if line:
+                print(f"[cache] {n}/{len(paths)} {line}", flush=True)
+                if line.startswith("ERROR"):
+                    errors.append(line)
+            if session.should_stop():
+                pool.terminate()
+                break
+    if errors:
+        (Path(cfg.offline.cache_dir) / "cache_errors.txt").write_text("\n".join(errors), encoding="utf-8")
     index = [json.loads((d / "meta.json").read_text(encoding="utf-8"))
-             for d in sorted(shards.iterdir()) if (d / "meta.json").exists()]
+             for d in sorted(shards.iterdir())
+             if (d / "meta.json").exists() and not d.name.endswith(".partial")]
     atomic_json(Path(cfg.offline.cache_dir) / "index.json", index)
     returns = np.concatenate([np.load(shards / m["episode_id"] / "returns.npy") for m in index])
     print(f"[cache] {len(index)} episodios, {len(returns)} pasos. "
@@ -194,9 +272,34 @@ def split_shards(cfg: Config) -> tuple[list[Path], list[Path]]:
 
 # ================================================================ Etapa 2: AWR-BC + crítico
 
-def offline_loss(model: ActorCritic, batch: dict, cfg: Config, awr: bool):
+def augment_frames(frames: torch.Tensor, shift: int, color: float) -> torch.Tensor:
+    """RAD/DrAC: desplazamiento aleatorio (mismo para los K frames del stack) y brillo/contraste.
+
+    (B, 3K, h, w) uint8 → float en [0, 255]. El encoder divide por 255 igual que con uint8.
+    """
+    x = frames.float()
+    b, c, h, w = x.shape
+    if shift > 0:
+        pad = F.pad(x, (shift, shift, shift, shift), mode="replicate")
+        dx = torch.randint(0, 2 * shift + 1, (b,), device=x.device)
+        dy = torch.randint(0, 2 * shift + 1, (b,), device=x.device)
+        rows = (dy[:, None] + torch.arange(h, device=x.device)[None])            # (b, h)
+        cols = (dx[:, None] + torch.arange(w, device=x.device)[None])            # (b, w)
+        x = pad[torch.arange(b, device=x.device)[:, None, None, None],
+                torch.arange(c, device=x.device)[None, :, None, None],
+                rows[:, None, :, None], cols[:, None, None, :]]
+    if color > 0:
+        gain = 1 + (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1) * color
+        bias = (torch.rand(b, 1, 1, 1, device=x.device) * 2 - 1) * color * 255 * 0.5
+        mean = x.mean(dim=(1, 2, 3), keepdim=True)
+        x = ((x - mean) * gain + mean + bias).clamp(0, 255)
+    return x
+
+
+def offline_loss(model: ActorCritic, batch: dict, cfg: Config, awr: bool, augment: bool = False):
     oc = cfg.offline
-    feat = model.encoder(batch["frames"])
+    frames = augment_frames(batch["frames"], oc.aug_shift, oc.aug_color) if augment else batch["frames"]
+    feat = model.encoder(frames)
     dist = model.dist(feat, batch["prev_actions"], batch["mask"])
     v = model.value(feat, batch["prev_actions"], batch["priv"])
     target = model.ret_norm.normalize(batch["returns"][:, None]).squeeze(-1)
@@ -275,16 +378,21 @@ def pretrain(cfg: Config, session: Session):
             awr = epoch >= oc.awr_warmup_epochs
             for b, batch in enumerate(loader, start=start_batch):
                 batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+                step = epoch * steps_per_epoch + b
+                progress = min(step / max(oc.epochs * steps_per_epoch, 1), 1.0)
+                lr = oc.lr * (oc.lr_final_frac + (1 - oc.lr_final_frac) * 0.5 * (1 + math.cos(math.pi * progress)))
+                for g in opt.param_groups:
+                    g["lr"] = lr
                 with torch.autocast(device.type, dtype=torch.float16, enabled=use_amp):
-                    loss, info = offline_loss(model, batch, cfg, awr)
+                    loss, info = offline_loss(model, batch, cfg, awr, augment=True)
                 opt.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.ppo.max_grad_norm)
                 scaler.step(opt)
                 scaler.update()
-                step = epoch * steps_per_epoch + b
                 if b % 50 == 0:
+                    info["lr"] = lr
                     logger.log(step, {f"train/{k}": v for k, v in info.items()})
                     print(f"[pretrain] ep {epoch} b {b}/{steps_per_epoch} " +
                           " ".join(f"{k}={v:.3f}" for k, v in info.items()))

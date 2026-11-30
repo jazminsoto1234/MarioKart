@@ -1,6 +1,6 @@
 {
-  "track": "snowmountain",
-  "kart": "beastie",
+  "track": "lighthouse",
+  "kart": "random",
   "bot_kart": "random",
   "kart_pool": null,
   "avoid_duplicate_karts": true,

@@ -1,0 +1,20 @@
+# DAgger ESPECIALISTA en lighthouse (pista de configs/evaluation.json), en condiciones de MANGA (stk_agent league):
+# 8 karts, Expert, 3 vueltas, tux, salida en los puestos 0-3 y otros 3 "agentes" tux simulados (ppo_rl/rivals.py)
+# en los puestos vecinos (75 % de los entornos). Parte del mejor alumno general (policy_0940).
+run_name: dagger_lh
+ppo:
+  num_envs: 4
+env:
+  start_accel_tick: 246
+  skid_remap: true
+  kart: tux
+  train_tracks: [lighthouse]
+  track_weights: {lighthouse: 1.0}
+  heldout_tracks: []
+  scenarios:
+    - {name: race3, quota: 0.75, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.0, max_seconds: 400, start_slots: [0, 1, 2, 3], rivals: 3}
+    - {name: race3_atras, quota: 0.25, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.0, max_seconds: 400}
+session:
+  checkpoint_minutes: 15

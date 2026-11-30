@@ -1,0 +1,35 @@
+# PPO principal (etapas 3–4 fusionadas), arrancando del BC entrenado con todo el Drive.
+# Decisiones justificadas con datos en ppo_rl/ENTRENAMIENTO.md. Reanudar = mismo comando.
+run_name: main
+reward:
+  finish_bonus: 20.0        # +20·(N−rank)/(N−1) al terminar: el puesto es lo que se evalúa
+ppo:
+  num_envs: 4               # bench: 4 y 6 entornos dan lo mismo (~194 dec/s); 4 usa menos RAM
+  rollout_steps: 512        # batch 2048
+  total_steps: 30000000     # horizonte del recocido de lr; cada noche avanza ~4–6 M
+  init_checkpoint: runs/ppo_rl/pretrain/bc.pt
+  norm_reward: false        # misma escala que el crítico preentrenado offline
+  lr_actor: 1.5e-4          # fine-tuning de una política BC: algo menor que desde cero
+  lr_critic: 2.5e-4
+  critic_warmup_updates: 30 # etapa 3: actor congelado ~5 min mientras el crítico se ajusta
+  actor_lr_ramp_updates: 50
+  freeze_encoder_updates: 30
+  kl_ref_coef_cont: 0.5     # KL hacia π_BC: evita olvidar lo imitado al inicio
+  kl_ref_coef_disc: 1.0
+  kl_ref_decay: 0.998       # ≈ 0.5 tras 1 h, ≈ 0.1 tras 3 h
+  save_every: 20
+env:
+  start_accel_tick: 246     # turbo de salida: +7 % de distancia a los 4 s (start_probe, 48 salidas)
+  heldout_tracks: []
+  scenarios:
+    # Contrarreloj: pura conducción en las 21 pistas, con más reversa (pistas "nuevas")
+    - {name: time_trial, quota: 0.25, num_karts: [1], difficulty: [2], laps: 1, items: false,
+       reverse_prob: 0.3, max_seconds: 240}
+    # Formato de la competencia: 8 karts, Expert, 3 vueltas, ítems
+    - {name: race3, quota: 0.5, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.1, max_seconds: 600}
+    # Carreras cortas variadas: más episodios terminados → más señal de puesto final
+    - {name: race1, quota: 0.25, num_karts: [4, 8], difficulty: [1, 2], laps: 1, items: true,
+       reverse_prob: 0.2, max_seconds: 240}
+session:
+  checkpoint_minutes: 15

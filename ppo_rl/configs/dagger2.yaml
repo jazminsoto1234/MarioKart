@@ -1,0 +1,21 @@
+# DAgger v2 (motor con look_back, 6 acciones, reglas de ítems de la IA): alumno de píxeles imitando al profesor con estado (ppo_rl/teacher.py).
+# Mismo entorno y escenarios que PPO v2 para que el policy.pt sea intercambiable.
+run_name: dagger2
+ppo:
+  num_envs: 4
+env:
+  start_accel_tick: 246
+  skid_remap: true      # la red predice el giro deseado; SkidTracker lo traduce al derrapar
+  kart: tux             # la evaluación oficial usa tux; el profesor está afinado para él
+  # lighthouse (pista oficial) ×5; ×2 las pistas donde el alumno va más por detrás del profesor (medido 22-nov)
+  track_weights: {lighthouse: 5.0, zengarden: 2.0, xr591: 2.0, snowtuxpeak: 2.0, minigolf: 2.0, stk_enterprise: 2.0, scotland: 1.5}
+  heldout_tracks: []
+  scenarios:
+    - {name: time_trial, quota: 0.25, num_karts: [1], difficulty: [2], laps: 1, items: false,
+       reverse_prob: 0.3, max_seconds: 240}
+    - {name: race3, quota: 0.5, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.1, max_seconds: 600}
+    - {name: race1, quota: 0.25, num_karts: [4, 8], difficulty: [1, 2], laps: 1, items: true,
+       reverse_prob: 0.2, max_seconds: 240}
+session:
+  checkpoint_minutes: 15

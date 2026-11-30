@@ -11,8 +11,8 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 
 from .config import Config
-from .features import AUX_SLICE
-from .model import ActorCritic, RunningNorm, kl_heads, policy_file
+from .features import ACTION_DIM, AUX_SLICE
+from .model import ActorCritic, RunningNorm, kl_heads, load_state_compat, policy_file
 from .preprocess import FrameStack, make_batch, resize_frames
 from .session import MetricsLogger, Session, load_checkpoint, save_checkpoint
 from .vec_env import VecRace
@@ -23,10 +23,13 @@ from .vec_env import VecRace
 class RewardScaler:
     """Divide la recompensa por la desviación del retorno descontado móvil."""
 
-    def __init__(self, num_envs: int, gamma: float):
+    def __init__(self, num_envs: int, gamma: float, enabled: bool = True):
         self.gamma, self.ret, self.norm = gamma, np.zeros(num_envs), RunningNorm(1)
+        self.enabled = enabled
 
     def __call__(self, rewards: np.ndarray, dones: np.ndarray) -> np.ndarray:
+        if not self.enabled:  # misma escala que los retornos del preentrenamiento offline
+            return rewards.astype(np.float32)
         self.ret = self.ret * self.gamma + rewards
         self.norm.update(torch.as_tensor(self.ret, dtype=torch.float32)[:, None])
         self.ret[dones] = 0.0
@@ -85,7 +88,7 @@ def collect_rollout(env: VecRace, model: ActorCritic, stacker: FrameStack, obs: 
                     scaler: RewardScaler, cfg: Config, device, episodes: list):
     T, N, o = cfg.ppo.rollout_steps, env.num_envs, cfg.obs
     shapes = {"frames": stacker.buf.shape[1:], "prev_action": obs["prev_action"].shape[1:],
-              "priv": obs["priv"].shape[1:], "mask": obs["mask"].shape[1:], "actions": (5,)}
+              "priv": obs["priv"].shape[1:], "mask": obs["mask"].shape[1:], "actions": (ACTION_DIM,)}
     buf = {k: torch.zeros((T, N, *s), device=device, dtype=torch.uint8 if k == "frames" else torch.float32)
            for k, s in shapes.items()}
     for k in ("logp", "values", "rewards", "dones"):
@@ -216,7 +219,7 @@ def train(cfg: Config, session: Session):
     model = ActorCritic(cfg).to(device)
     opt = make_optimizer(model, cfg)
     ref, update, global_step = None, 0, 0
-    scaler = RewardScaler(p.num_envs, p.gamma)
+    scaler = RewardScaler(p.num_envs, p.gamma, p.norm_reward)
     num_envs = p.num_envs
 
     ckpt = load_checkpoint(run_dir, "last.pt", device)
@@ -231,7 +234,9 @@ def train(cfg: Config, session: Session):
         print(f"[ppo] Reanudando: update {update}, {global_step:,} pasos")
     elif p.init_checkpoint:
         init = torch.load(p.init_checkpoint, map_location=device, weights_only=False)
-        model.load_state_dict(init["model"])
+        load_state_compat(model, init["model"])
+        with torch.no_grad():  # que el normalizador de retornos offline pueda adaptarse a PPO
+            model.ret_norm.count.clamp_(max=p.ret_norm_max_count)
         print(f"[ppo] Pesos iniciales: {p.init_checkpoint}")
     if ref is None and p.init_checkpoint and (p.kl_ref_coef_cont > 0 or p.kl_ref_coef_disc > 0):
         ref = copy.deepcopy(model)
@@ -239,8 +244,10 @@ def train(cfg: Config, session: Session):
         ref.eval().requires_grad_(False)
     bc_batches = make_bc_iterator(cfg) if p.bc_coef > 0 else None
 
-    def make_env(n):
-        return VecRace(cfg, num_envs=n, seed=p.seed * 7919 + update)
+    def make_env(n, restarts=0):
+        return VecRace(cfg, num_envs=n, seed=p.seed * 7919 + update + 100_003 * restarts)
+
+    crashes = restarts = 0
 
     def checkpoint():
         state = {"model": model.state_dict(), "optimizer": opt.state_dict(),
@@ -264,7 +271,25 @@ def train(cfg: Config, session: Session):
             lrs = set_learning_rates(opt, cfg, update, total_updates)
             t0 = time.time()
             model.eval()
-            buf, obs, next_value = collect_rollout(env, model, stacker, obs, scaler, cfg, device, episodes)
+            try:
+                buf, obs, next_value = collect_rollout(env, model, stacker, obs, scaler, cfg, device, episodes)
+                crashes = 0
+            except (RuntimeError, TimeoutError, EOFError, OSError) as e:
+                # Un simulador nativo murió: se descarta este rollout, se reinician los
+                # simuladores (con otra semilla) y se sigue. Sin esto, una caída rara a las 3 a.m.
+                # tiraría la noche entera.
+                crashes += 1
+                restarts += 1
+                print(f"[ppo] Simulador caído ({type(e).__name__}: {e}). Reinicio {crashes}/5.", flush=True)
+                if crashes > 5:
+                    raise
+                env.close()
+                env = make_env(num_envs, restarts)
+                scaler.resize(num_envs)
+                stacker = FrameStack(num_envs, o.frame_stack, o.height, o.width, device)
+                obs = env.reset()
+                stacker.reset(resize_frames(obs["rgb"], o.height, o.width, device))
+                continue
             sps = buf["rewards"].numel() / (time.time() - t0)
             model.train()
 

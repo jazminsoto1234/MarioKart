@@ -16,11 +16,13 @@ class STKPixelEnv(gym.Env):
     metadata = {'render_modes': ['rgb_array', 'human'], 'render_fps': 30}
 
     def __init__(self, settings=None, reward_fn=None, privileged=False,
-                 render_mode=None, **kwargs):
+                 render_mode=None, enable_look_back=False, **kwargs):
         settings = settings or RaceSettings()
         if render_mode not in (None, 'rgb_array', 'human'):
             raise ValueError('render_mode debe ser None, rgb_array o human')
         self.render_mode = render_mode
+        if type(enable_look_back) is not bool:
+            raise ValueError('enable_look_back debe ser bool')
         self.base = TrainingEnv(settings, reward_fn, privileged, **kwargs)
         self.observation_space = spaces.Box(0, 255, (settings.height, settings.width, 3), dtype=np.uint8)
         self.action_space = spaces.Dict({
@@ -28,6 +30,8 @@ class STKPixelEnv(gym.Env):
             'acceleration': spaces.Box(0.0, 1.0, (1,), np.float32),
             **{name: spaces.Discrete(2) for name in ACTION_NAMES[2:]},
         })
+        if enable_look_back:
+            self.action_space['look_back'] = spaces.Discrete(2)
         self.last_rgb = None
         self._ui = None
         self.metadata = {**type(self).metadata, 'render_fps': settings.policy_hz}

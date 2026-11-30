@@ -1,0 +1,17 @@
+# DAgger: alumno de píxeles imitando al profesor con estado (ppo_rl/teacher.py).
+# Mismo entorno y escenarios que PPO v2 para que el policy.pt sea intercambiable.
+run_name: dagger
+ppo:
+  num_envs: 4
+env:
+  start_accel_tick: 246
+  heldout_tracks: []
+  scenarios:
+    - {name: time_trial, quota: 0.25, num_karts: [1], difficulty: [2], laps: 1, items: false,
+       reverse_prob: 0.3, max_seconds: 240}
+    - {name: race3, quota: 0.5, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.1, max_seconds: 600}
+    - {name: race1, quota: 0.25, num_karts: [4, 8], difficulty: [1, 2], laps: 1, items: true,
+       reverse_prob: 0.2, max_seconds: 240}
+session:
+  checkpoint_minutes: 15

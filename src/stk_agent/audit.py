@@ -36,6 +36,14 @@ def audit_episode(path, deep=False):
                 groups[name.split('/')[0]] += physical
         f.visititems(visit)
         actions = f['actions/value'][:]
+        look_back = ep._look_back(f, 0, t)
+        look_back_stats = {
+            'nonzero_steps': int(np.count_nonzero(look_back)),
+            'nonzero_fraction': float(np.mean(look_back)),
+            'rising_edges': int(np.count_nonzero(np.diff(np.r_[0, look_back.astype(int)]) > 0)),
+            'fire_while_looking_back_steps': int(np.count_nonzero(look_back & (actions[:, 5] != 0))),
+            'note': 'Controls requested, not verified successful item uses',
+        }
         stats = {}
         for i, name in enumerate(ACTION_NAMES):
             values = actions[:, i]
@@ -82,6 +90,7 @@ def audit_episode(path, deep=False):
         'phase_ticks': dict(phases),
         'phase_seconds': {k: v / ep.settings['tick_hz'] for k, v in phases.items()},
         'actions': stats,
+        'optional_actions': {'look_back': look_back_stats},
         'action_coverage': {
             'missing_nonzero_actions': missing,
             'all_actions_observed': not missing,
@@ -109,6 +118,7 @@ def audit_collection(root, deep=False):
     seeds = set()
     slots = collections.Counter()
     episodes = []
+    look_back_totals = collections.Counter()
     for path, r in zip(paths, reports):
         if not r.get('valid'):
             episodes.append({'path': str(path), 'valid': False, 'errors': r.get('errors', [])})
@@ -124,6 +134,8 @@ def audit_collection(root, deep=False):
             action_nonzero[name] += int(r['actions'][name]['nonzero_steps'])
             if name in action_rising:
                 action_rising[name] += int(r['actions'][name].get('rising_edges', 0))
+        for key in ('nonzero_steps', 'rising_edges', 'fire_while_looking_back_steps'):
+            look_back_totals[key] += r['optional_actions']['look_back'][key]
         episodes.append({
             'path': str(path), 'valid': True, 'episode_id': r['episode_id'],
             'seconds': float(ep.meta['simulated_seconds']), 'MiB': r['total_MiB'],
@@ -154,6 +166,7 @@ def audit_collection(root, deep=False):
         },
         'warnings': warnings,
         'episodes': episodes,
+        'optional_actions': {'look_back': dict(look_back_totals)},
     }
 
 

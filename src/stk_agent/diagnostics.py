@@ -99,3 +99,55 @@ def probe(settings, output, seconds=8, views=1, show=False):
             ui.close()
     atomic_json(output / 'doctor.json', result)
     return result
+
+
+def probe_look_back(settings, output, show=False):
+    from .types import Action
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    cfg = settings.updated(seed=42, num_karts=1, player_slot=0, kart='tux')
+    result = package_report()
+    ui = None
+    try:
+        with Engine(cfg) as engine:
+            result['engine'] = engine.provenance
+            if not engine.provenance.get('optional_controls', {}).get('look_back'):
+                raise RuntimeError('El motor instalado no admite look_back; ejecuta python install.py desde la carpeta del paquete.')
+            snap = engine.reset([Participant('probe', 0)])['snapshot']
+            for _ in range(8*cfg.tick_hz):
+                snap = engine.step({'probe': Action().as_dict()})
+            frames = {'forward': snap}
+            for label, action in (('backward', Action(look_back=True)),
+                                  ('backward_fire', Action(look_back=True, fire=True)),
+                                  ('forward_again', Action())):
+                for _ in range(2):
+                    snap = engine.step({'probe': action.as_dict()})
+                frames[label] = snap
+            modes = {key: value.get('camera_modes', {}).get('probe', 'UNKNOWN') for key, value in frames.items()}
+            checks = {
+                'forward_camera': modes['forward'] == 'NORMAL',
+                'rear_camera': modes['backward'] == 'REVERSE',
+                'rear_camera_with_fire': modes['backward_fire'] == 'REVERSE',
+                'camera_returns_forward': modes['forward_again'] == 'NORMAL',
+                'rear_rgb_differs': bool(np.any(frames['forward']['rgb']['probe'] != frames['backward']['rgb']['probe'])),
+            }
+            result.update(valid=all(checks.values()), checks=checks, camera_modes=modes,
+                          valid_scope='Native look_back + fire control combination + actual camera mode and RGB; not successful item use')
+            for label, value in frames.items():
+                write_ppm(output / f'{label}.ppm', value['rgb']['probe'])
+            if show:
+                from .input import HumanUI
+                ui = HumanUI(cfg.width, cfg.height)
+                for label, value in frames.items():
+                    ui.show(value['rgb']['probe'], label)
+                    end = time.perf_counter() + 1
+                    while not ui.quit and time.perf_counter() < end:
+                        ui.events()
+                        time.sleep(0.01)
+    except Exception as e:
+        result.update(valid=False, error=f'{type(e).__name__}: {e}')
+    finally:
+        if ui:
+            ui.close()
+    atomic_json(output / 'doctor.json', result)
+    return result

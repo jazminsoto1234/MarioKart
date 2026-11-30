@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from .config import RewardConfig
-from .features import RaceSnapshot
+from .features import ATTACH_SLOWDOWN, RaceSnapshot
 
 
 def compute_reward(cfg: RewardConfig, before: RaceSnapshot, after: RaceSnapshot, *,
@@ -25,7 +25,11 @@ def compute_reward(cfg: RewardConfig, before: RaceSnapshot, after: RaceSnapshot,
 
         v0, v1 = before.speed, after.speed
         braking = lon < 0.0
-        if not rescued and not braking and (v0 - v1) > cfg.wall_speed_drop:
+        # Proxy de choque: caída brusca sin frenar. Se excluyen saltos (aterrizaje) y los
+        # attachments que frenan (parachute/anvil/bomb): no son errores de conducción.
+        external = (before.jumping or after.jumping
+                    or after.attachment in ATTACH_SLOWDOWN or before.attachment in ATTACH_SLOWDOWN)
+        if not rescued and not braking and not external and (v0 - v1) > cfg.wall_speed_drop:
             terms["wall"] = -cfg.wall_coef * (v0 / cfg.v_max) ** 2
         if not after.on_road:
             terms["off"] = -cfg.offroad_coef * min(v1 / cfg.v_max, 1.5)

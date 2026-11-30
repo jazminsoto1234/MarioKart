@@ -25,7 +25,7 @@ def process_tree_ram_gb() -> float | None:
 
 
 def random_actions(rng, n: int) -> np.ndarray:
-    a = np.zeros((n, 5), np.float32)
+    a = np.zeros((n, 6), np.float32)
     a[:, 0] = rng.uniform(-0.5, 0.5, n)       # steer
     a[:, 1] = rng.uniform(0.3, 1.0, n)        # lon: casi siempre acelera
     return a

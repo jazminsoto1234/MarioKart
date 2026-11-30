@@ -12,7 +12,7 @@ import torch
 from stk_agent.util import atomic_json
 
 from .config import Config, ScenarioClass, config_from_dict
-from .model import ActorCritic
+from .model import ActorCritic, load_state_compat
 from .preprocess import FrameStack, make_batch, resize_frames
 from .session import Session
 from .vec_env import VecRace
@@ -50,7 +50,7 @@ def load_policy(path, device) -> tuple[ActorCritic, Config]:
     ckpt = torch.load(path, map_location=device, weights_only=False)
     cfg = config_from_dict(ckpt["config"])
     model = ActorCritic(cfg).to(device)
-    model.load_state_dict(ckpt["model"])
+    load_state_compat(model, ckpt["model"])
     return model.eval(), cfg
 
 

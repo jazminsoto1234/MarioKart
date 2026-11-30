@@ -8,11 +8,11 @@ import numbers
 import numpy as np
 
 ACTION_NAMES = ("steer", "acceleration", "brake", "nitro", "drift", "fire", "rescue")
+OPTIONAL_ACTION_NAMES = ("look_back",)
 BINARY_ACTIONS = ACTION_NAMES[2:]
 
 @dataclass(frozen=True)
 class Action:
-    """Controles deseados. No se recortan ni corrigen silenciosamente."""
     steer: float = 0.0
     acceleration: float = 0.0
     brake: bool = False
@@ -20,6 +20,7 @@ class Action:
     drift: bool = False
     fire: bool = False
     rescue: bool = False
+    look_back: bool = False
 
     def __post_init__(self):
         for key, low, high in (("steer", -1.0, 1.0), ("acceleration", 0.0, 1.0)):
@@ -29,7 +30,7 @@ class Action:
             if not math.isfinite(float(v)) or not low <= float(v) <= high:
                 raise ValueError(f"{key}={v!r} fuera de [{low}, {high}]")
             object.__setattr__(self, key, float(v))
-        for key in BINARY_ACTIONS:
+        for key in BINARY_ACTIONS + OPTIONAL_ACTION_NAMES:
             v = getattr(self, key)
             if not isinstance(v, (bool, np.bool_, numbers.Integral)) or int(v) not in (0, 1):
                 raise TypeError(f"{key} debe ser bool o entero 0/1")
@@ -41,15 +42,19 @@ class Action:
             return value
         if not isinstance(value, Mapping):
             raise TypeError("act(rgb) debe devolver Action o dict con los siete campos")
-        if set(value) != set(ACTION_NAMES):
-            raise ValueError(f"Campos requeridos exactamente: {ACTION_NAMES}")
+        if not set(ACTION_NAMES).issubset(value) or set(value) - set(ACTION_NAMES + OPTIONAL_ACTION_NAMES):
+            raise ValueError(f"Campos requeridos: {ACTION_NAMES}; opcional: look_back")
         return cls(**value)
 
-    def as_dict(self) -> dict:
-        return asdict(self)
+    def as_dict(self, *, include_optional=False) -> dict:
+        result = asdict(self)
+        if not include_optional and not self.look_back:
+            result.pop('look_back')
+        return result
 
-    def as_array(self) -> np.ndarray:
-        return np.asarray([getattr(self, k) for k in ACTION_NAMES], dtype=np.float32)
+    def as_array(self, *, include_optional=False) -> np.ndarray:
+        names = ACTION_NAMES + OPTIONAL_ACTION_NAMES if include_optional else ACTION_NAMES
+        return np.asarray([getattr(self, k) for k in names], dtype=np.float32)
 
 
 def check_rgb(rgb: np.ndarray, width: int | None = None, height: int | None = None) -> np.ndarray:

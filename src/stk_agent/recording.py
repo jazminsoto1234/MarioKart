@@ -42,6 +42,7 @@ class EpisodeWriter:
             settings=settings.as_dict(),
             participant=participant,
             action_names=ACTION_NAMES,
+            optional_action_names=['look_back'],
             codec=codec,
             rgb_lossless=codec == 'ffv1',
             data_contract='RGB_ACTION_PRIVILEGED_STATE_v1',
@@ -71,12 +72,14 @@ class EpisodeWriter:
         for key, dtype in [
             ('frames/id', 'i8'), ('frames/sim_time', 'f8'), ('frames/display_time_ns', 'i8'),
             ('frames/phase', 'S40'), ('rgb/frame_id', 'i8'),
+            ('frames/camera_mode', 'S40'),
             ('actions/frame_id', 'i8'), ('actions/input_time_ns', 'i8'),
             ('actions/applied_time_ns', 'i8'), ('actions/terminated', '?'), ('actions/truncated', '?'),
         ]:
             self.h5.create_dataset(key, shape=(0,), maxshape=(None,), dtype=dtype, chunks=(1024,))
         self.h5.create_dataset('actions/value', shape=(0, 7), maxshape=(None, 7),
                                dtype='f4', chunks=(1024, 7))
+        self.h5.create_dataset('actions/look_back', shape=(0,), maxshape=(None,), dtype='?', chunks=(1024,))
         self.h5.create_dataset('privileged/state_bytes', shape=(0,), maxshape=(None,), dtype='u1',
                                chunks=(262144,), compression='gzip', compression_opts=1)
         offsets = self.h5.create_dataset('privileged/state_offsets', shape=(1,), maxshape=(None,),
@@ -103,6 +106,7 @@ class EpisodeWriter:
         _append(self.h5['frames/sim_time'], snap['sim_time'])
         _append(self.h5['frames/display_time_ns'], display_time_ns)
         _append(self.h5['frames/phase'], str(snap['state'].get('phase', 'UNKNOWN')).encode('ascii'))
+        _append(self.h5['frames/camera_mode'], snap.get('camera_modes', {}).get(self.participant, 'UNKNOWN').encode('ascii'))
         data = json.dumps(jsonable(snap['state']), separators=(',', ':'), allow_nan=False).encode('utf-8')
         target = self.h5['privileged/state_bytes']
         _extend(target, np.frombuffer(data, dtype=np.uint8))
@@ -122,6 +126,7 @@ class EpisodeWriter:
         self._frame(snap, display_time_ns)
         for key, value in [
             ('frame_id', snap['frame_id']), ('value', action.as_array()),
+            ('look_back', action.look_back),
             ('input_time_ns', input_time_ns), ('applied_time_ns', applied_time_ns),
             ('terminated', terminated), ('truncated', truncated),
         ]:
@@ -330,6 +335,17 @@ def validate_episode(path, verify_hashes=True, decode_video=False, allow_partial
             if (np.any(np.abs(actions[:,0]) > 1) or np.any((actions[:,1] < 0) | (actions[:,1] > 1))
                     or not np.isin(actions[:,2:], [0,1]).all()):
                 raise ValueError('Acciones fuera de rango')
+            optional = meta.get('optional_action_names', [])
+            if not isinstance(optional, list) or any(name != 'look_back' for name in optional):
+                raise ValueError('Controles opcionales desconocidos')
+            if 'look_back' in optional and 'actions/look_back' not in f:
+                raise ValueError('Falta actions/look_back declarado en meta.json')
+            if 'actions/look_back' in f:
+                lb = f['actions/look_back']
+                if lb.shape != (t,) or lb.dtype.kind not in 'biu' or not np.isin(lb[:], [0, 1]).all():
+                    raise ValueError('actions/look_back debe contener T valores binarios')
+            if 'frames/camera_mode' in f and f['frames/camera_mode'].shape != (n,):
+                raise ValueError('frames/camera_mode debe contener T+1 valores')
             term, trunc = f['actions/terminated'][:], f['actions/truncated'][:]
             if term[:-1].any() or trunc[:-1].any() or (term & trunc).any() or not (term[-1] or trunc[-1]):
                 raise ValueError('Terminación/truncamiento incorrecto')

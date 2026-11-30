@@ -31,7 +31,6 @@ def scalar_or_copy(v):
 
 
 def extract_world(world):
-    """Copia de auditoría: no es una observación válida para el actor."""
     karts = []
     for k in world.karts:
         row = {field: scalar_or_copy(getattr(k, field)) if hasattr(k, field) else None
@@ -75,11 +74,12 @@ class PySTKBackend:
                     f"No se pudo preparar el runtime nativo de PySTK2 en Windows: {e}"
                 ) from e
         version = importlib.metadata.version("PySuperTuxKart2")
-        if version != ENGINE_VERSION:
+        if version.split('+')[0] != ENGINE_VERSION:
             raise RuntimeError(f"Motor {version}; este protocolo requiere PySuperTuxKart2=={ENGINE_VERSION}")
         if hasattr(pystk2, "has_graphics") and not pystk2.has_graphics:
             raise RuntimeError("Se requiere un build con gráficos; un actor RGB no funciona en SERVER_ONLY")
         self.p = pystk2
+        self.supports_look_back = hasattr(pystk2.Action(), 'look_back')
         self.settings = settings
         self.race = None
         self.world = None
@@ -104,6 +104,7 @@ class PySTKBackend:
             "coordinates": "X right, Y up, Z forward; rotation read is world-to-kart [w,x,y,z]",
             "item_availability": "item list is not a guaranteed available-pickup/event list",
             "bootstrap_steps": 1,
+            "optional_controls": {"look_back": self.supports_look_back},
             "quality": settings.quality,
             "bot_implementation": "STK_builtin_AI_explicit_PlayerConfig",
             "on_screen_names": settings.show_names,
@@ -202,16 +203,20 @@ class PySTKBackend:
     def snapshot(self, render=True):
         self.world.update()
         rgb = {}
+        camera_modes = {}
         if render:
             data = self.race.render_data
             if len(data) != len(self.observed):
                 raise RuntimeError(f"Cámaras: {len(data)}, esperadas: {len(self.observed)}. No se reasignan silenciosamente.")
-            for camera, participant in zip(data, self.observed):
+            for index, (camera, participant) in enumerate(zip(data, self.observed)):
                 image = np.asarray(camera.image).copy(order="C")
                 check_rgb(image, self.settings.width, self.settings.height)
                 rgb[participant.name] = image
+                if hasattr(self.race, 'get_camera_mode'):
+                    camera_modes[participant.name] = self.race.get_camera_mode(index).name
         return {"frame_id": self.frame_id, "sim_time": self.frame_id/self.settings.tick_hz,
-                "rgb": rgb, "state": extract_world(self.world), "running": self.running}
+                "rgb": rgb, "camera_modes": camera_modes,
+                "state": extract_world(self.world), "running": self.running}
 
     def step(self, actions: dict, render=True):
         if self.race is None:
@@ -219,10 +224,19 @@ class PySTKBackend:
         expected = {x.name for x in self.controlled}
         if set(actions) != expected:
             raise ValueError(f"Acciones esperadas para {expected}, recibidas para {set(actions)}")
-        native = [self.p.Action(**Action.from_any(actions[x.name]).as_dict()) for x in self.controlled]
+        native = [self.native_action(actions[x.name]) for x in self.controlled]
         self.running = bool(self.race.step(native) if native else self.race.step())
         self.frame_id += 1
         return self.snapshot(render)
+
+    def native_action(self, value):
+        action = Action.from_any(value)
+        native = self.p.Action(**{name: v for name, v in action.as_dict().items() if name != 'look_back'})
+        if self.supports_look_back:
+            native.look_back = action.look_back
+        elif action.look_back:
+            raise RuntimeError('El motor instalado no admite look_back. Instala el wheel nativo incluido para tu sistema y Python; ver native/README.md.')
+        return native
 
     def close(self):
         self.stop_race()

@@ -1,0 +1,43 @@
+# PPO v2 (16-11-2026): misma base que main.yaml, corregida con lo medido en la corrida v1
+# (1 M pasos sin mejora; ver ENTRENAMIENTO.md, "Diagnóstico de la corrida v1"):
+#  - std del acelerador clavada en el mínimo exp(-2.5)=0.082 y entropía discreta ~0.05 → casi
+#    sin exploración: se sube el piso de la std y los bonos de entropía.
+#  - 62 % de las actualizaciones cortadas por target_kl=0.03 → 0.06.
+#  - KL hacia el BC más débil y que se suelta más rápido.
+#  - Penalización fuera de pista (−200/episodio) > progreso (+135): se baja a un nivel comparable.
+run_name: main2
+reward:
+  finish_bonus: 20.0
+  offroad_coef: 0.2
+model:
+  min_log_std: -1.8          # σ ≥ 0.165
+ppo:
+  num_envs: 4
+  rollout_steps: 512
+  total_steps: 30000000
+  init_checkpoint: runs/ppo_rl/pretrain/bc.pt
+  norm_reward: false
+  lr_actor: 1.5e-4
+  lr_critic: 2.5e-4
+  critic_warmup_updates: 30
+  actor_lr_ramp_updates: 50
+  freeze_encoder_updates: 30
+  target_kl: 0.06
+  ent_coef_cont: 0.005
+  ent_coef_disc: 0.03
+  kl_ref_coef_cont: 0.2
+  kl_ref_coef_disc: 0.5
+  kl_ref_decay: 0.99         # ≈ 0 tras ~300 updates (~1,5 h)
+  save_every: 20
+env:
+  start_accel_tick: 246
+  heldout_tracks: []
+  scenarios:
+    - {name: time_trial, quota: 0.25, num_karts: [1], difficulty: [2], laps: 1, items: false,
+       reverse_prob: 0.3, max_seconds: 240}
+    - {name: race3, quota: 0.5, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.1, max_seconds: 600}
+    - {name: race1, quota: 0.25, num_karts: [4, 8], difficulty: [1, 2], laps: 1, items: true,
+       reverse_prob: 0.2, max_seconds: 240}
+session:
+  checkpoint_minutes: 15

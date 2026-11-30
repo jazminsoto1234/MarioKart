@@ -1,0 +1,23 @@
+# PULIDO (29-nov 08:40): como dagger_flojas pero parte de dagger_flojas/policy_29_0240.pt (la de la entrega) con lr 1e-4.
+# DAgger de las PISTAS FLOJAS (28-nov): segundo modelo "especialista de grupo". El mixto (dagger_mix) ya gana en las
+# pistas más usadas pero se queda 5.º-8.º en estas ocho; aquí solo se entrena en ellas (2,5× más datos y capacidad por
+# pista). Parte del mixto (-Init runs/ppo_rl/dagger_mix/policy_28_1710.pt). En la entrega se asigna como especialista
+# SOLO en las pistas donde mida mejor que el mixto (make_entrega --specialist PISTA=... por cada una).
+# Mismas condiciones de manga que dagger_mix. Las demás pistas llevan peso 0 (la lista train_tracks no cambia:
+# los índices de la cabeza `track` siguen siendo los mismos).
+run_name: dagger_flojas_pulido
+ppo:
+  num_envs: 4
+env:
+  start_accel_tick: 246
+  skid_remap: true
+  kart: tux
+  track_weights: {abyss: 0.0, black_forest: 0.0, candela_city: 0.0, cocoa_temple: 0.0, cornfield_crossing: 0.0, fortmagma: 1.0, gran_paradiso_island: 0.0, hacienda: 0.0, lighthouse: 0.0, minigolf: 1.0, olivermath: 1.0, ravenbridge_mansion: 0.0, sandtrack: 0.0, scotland: 0.0, snowmountain: 1.0, snowtuxpeak: 1.0, stk_enterprise: 1.0, volcano_island: 0.0, xr591: 1.0, zengarden: 1.0}
+  heldout_tracks: []
+  scenarios:
+    - {name: race3, quota: 0.75, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.0, max_seconds: 600, start_slots: [0, 1, 2, 3], rivals: 3}
+    - {name: race3_atras, quota: 0.25, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.0, max_seconds: 600}
+session:
+  checkpoint_minutes: 15

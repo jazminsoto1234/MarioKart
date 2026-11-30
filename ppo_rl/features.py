@@ -5,8 +5,11 @@ para que el crítico, la recompensa y el preentrenamiento vean lo mismo.
 
 Convenciones del motor: X derecha, Y arriba, Z adelante. Se trabaja en el plano XZ.
 
-Espacio de acción de la POLÍTICA (5 dims):
-    [steer ∈ [-1,1], lon ∈ [-1,1] (gas>0 / freno<0), drift, fire, nitro]
+Espacio de acción de la POLÍTICA (6 dims):
+    [steer ∈ [-1,1], lon ∈ [-1,1] (gas>0 / freno<0), drift, fire, nitro, look_back]
+look_back (motor 0.7.4+lookback) solo cuenta junto con fire: lanza el ítem hacia atrás. Se aplica
+en los primeros ticks de la decisión y se suelta antes del frame que ve la red, así la cámara
+que entra a la política siempre mira hacia delante.
 """
 from __future__ import annotations
 
@@ -14,9 +17,9 @@ from dataclasses import dataclass
 import numpy as np
 
 ACTION_DIM_CONT = 2
-ACTION_DIM_BIN = 3
+ACTION_DIM_BIN = 4
 ACTION_DIM = ACTION_DIM_CONT + ACTION_DIM_BIN
-BIN_NAMES = ("drift", "fire", "nitro")
+BIN_NAMES = ("drift", "fire", "nitro", "look_back")
 
 LOOKAHEAD_M = (5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 80.0)
 NUM_RIVALS = 4
@@ -27,8 +30,12 @@ NUM_ATTACHMENT_TYPES = 10
 # Índices (dentro del vector privilegiado) que la cabeza auxiliar del actor
 # intenta predecir desde píxeles. Son cosas que un jugador SÍ puede inferir
 # de la imagen: velocidad, posición lateral, rumbo, curva próxima, ítem.
+# Incluye la línea central a 5–80 m (dónde está la pista por delante): es la representación
+# geométrica que mejor transfiere a pistas no vistas (aim point de pystk / Learning by Cheating).
 AUX_NAMES = ("v_fwd", "v_lat", "lateral", "heading_sin", "heading_cos",
-             "look20_lat", "look45_lat", "on_road", "energy", "has_powerup")
+             *(f"look{int(d)}_lat" for d in LOOKAHEAD_M),
+             "on_road", "energy", "has_powerup", "rank_frac")
+ATTACH_SLOWDOWN = (0, 1, 2)   # parachute, anvil, bomb: frenan el kart sin que sea un choque
 
 
 def _norm2(v):
@@ -101,6 +108,8 @@ class RaceSnapshot:
     rival_distance: np.ndarray   # overall_distance de los rivales
     energy: float
     has_powerup: bool
+    jumping: bool = False
+    attachment: int = 9          # 9 = NOTHING
 
 
 def summarize(state: dict, slot: int) -> RaceSnapshot:
@@ -118,6 +127,8 @@ def summarize(state: dict, slot: int) -> RaceSnapshot:
         rival_distance=rivals,
         energy=float(k.get("energy") or 0.0),
         has_powerup=int(pu.get("type") or 0) != 0 and int(pu.get("num") or 0) > 0,
+        jumping=bool(k.get("jumping")),
+        attachment=int((k.get("attachment") or {}).get("type", 9)),
     )
 
 
@@ -182,8 +193,8 @@ def privileged_features(state: dict, slot: int, geom: TrackGeometry) -> np.ndarr
     has_pu = float(int(pu.get("type") or 0) != 0 and int(pu.get("num") or 0) > 0)
 
     aux = [v_fwd / 30.0, v_lat / 10.0, float(np.clip(lateral, -3, 3)), heading_sin, heading_cos,
-           look[2 * 3 + 0], look[4 * 3 + 0], float(bool(k.get("is_on_road", True))),
-           min(energy / 10.0, 2.0), has_pu]
+           *(float(np.clip(look[3 * j], -3, 3)) for j in range(len(LOOKAHEAD_M))),
+           float(bool(k.get("is_on_road", True))), min(energy / 10.0, 2.0), has_pu, rank / max(n, 1)]
     base = [rank / max(n, 1), n / 8.0, lap_frac, float(k.get("finished_laps") or 0) / 3.0,
             float(np.clip(k.get("angular_velocity", [0, 0, 0])[1], -5, 5)) / 5.0,
             float(bool(k.get("jumping"))), min(float(k.get("shield_time") or 0.0), 5.0) / 5.0,
@@ -206,32 +217,86 @@ AUX_SLICE = slice(0, len(AUX_NAMES))
 
 
 def action_mask(snap: RaceSnapshot, items_enabled: bool) -> np.ndarray:
-    """Máscara de cabezas binarias [drift, fire, nitro]. 1 = permitido."""
+    """Máscara de cabezas binarias [drift, fire, nitro, look_back]. 1 = permitido.
+
+    El nitro no es un ítem (se recoge en latas por la pista): se permite siempre que haya
+    energía. En los datos humanos su uso es de los mejores predictores de ganar (ρ=−0.47).
+    """
     return np.array([1.0,
                      float(items_enabled and snap.has_powerup),
-                     float(items_enabled and snap.energy > 0.0)], np.float32)
+                     float(snap.energy > 0.0),
+                     float(items_enabled and snap.has_powerup)], np.float32)
 
 
-def policy_to_env(a: np.ndarray, brake_threshold: float = -0.15, rescue: bool = False) -> dict:
-    """Acción de política (5) → acción del motor (7 campos de stk_agent.Action)."""
+def policy_to_env(a: np.ndarray, brake_threshold: float = -0.15, rescue: bool = False,
+                  tracker: SkidTracker | None = None) -> dict:
+    """Acción de política (6; acepta 5) → acción del motor (7 campos de stk_agent.Action,
+    más look_back solo cuando se dispara hacia atrás)."""
     steer = float(np.clip(a[0], -1, 1))
     lon = float(np.clip(a[1], -1, 1))
-    return {"steer": steer,
+    drift = bool(a[2] > 0.5)
+    if tracker is not None:
+        steer, drift = tracker.apply(steer, drift)
+    out = {"steer": steer,
             "acceleration": max(lon, 0.0),
             "brake": bool(lon < brake_threshold),
             "nitro": bool(a[4] > 0.5),
-            "drift": bool(a[2] > 0.5),
+            "drift": drift,
             "fire": bool(a[3] > 0.5),
             "rescue": bool(rescue)}
+    if len(a) > 5 and a[5] > 0.5 and out["fire"]:
+        out["look_back"] = True
+    return out
+
+
+SKID_COOLDOWN = 12      # decisiones (0,8 s): tras soltar un derrape el motor tarda ≤ 0,7 s en aceptar otro
+
+
+class SkidTracker:
+    """Convierte (giro deseado, drift) de la política en el giro que entiende el motor al derrapar.
+
+    Derrapando, el motor aplica giro_real = ±(0,2 + 0,6·(1 ± steer)/2) del máximo hacia el lado del
+    derrape (Skidding::updateSteering). Aquí se invierte ese mapa para que `steer` signifique
+    siempre lo mismo (fracción del giro máximo), derrape o no. El estado del derrape se lleva con
+    el historial de acciones propias (el agente de píxeles no ve el estado del juego): empieza
+    cuando se pide drift (lado = signo del giro), acaba cuando se suelta, y no se permite
+    reiniciar hasta pasado el enfriamiento del motor. Lo usan igual el entorno y agent.py."""
+
+    def __init__(self):
+        self.dir, self.cool = 0, 0
+
+    def reset(self):
+        self.dir, self.cool = 0, 0
+
+    def apply(self, steer: float, drift: bool) -> tuple[float, bool]:
+        steer = float(np.clip(steer, -1, 1))
+        if not drift:
+            self.cool = SKID_COOLDOWN if self.dir != 0 else max(self.cool - 1, 0)
+            self.dir = 0
+            return steer, False
+        if self.dir == 0:
+            if self.cool > 0:                       # el motor aún no aceptaría el derrape
+                self.cool -= 1
+                return steer, False
+            self.dir = 1 if steer >= 0 else -1
+            r = float(np.clip((self.dir * steer - 0.5) / 0.3, -1, 1))
+            return self.dir * max(r, 0.02), True    # el motor fija el lado por el signo en este tick
+        r = self.dir * float(np.clip((self.dir * steer - 0.5) / 0.3, -1, 1))
+        return (r if abs(r) > 1e-3 else 1e-3 * self.dir), True
+
+
+def drop_look_back(action: dict) -> dict:
+    """La misma acción sin look_back (ticks posteriores al disparo: la cámara vuelve al frente)."""
+    return {k: v for k, v in action.items() if k != "look_back"}
 
 
 def env_to_policy(seq: np.ndarray) -> tuple[np.ndarray, bool]:
     """Bloque de acciones humanas (T,7) [steer, acc, brake, nitro, drift, fire, rescue]
-    → acción de política (5) y si hubo rescate en el bloque."""
+    → acción de política (6; look_back=0: los datos humanos no lo tienen) y si hubo rescate."""
     seq = np.asarray(seq, np.float32).reshape(-1, 7)
     steer = float(seq[:, 0].mean())
     lon = float(np.clip(seq[:, 1].mean() - seq[:, 2].mean(), -1, 1))
     drift = float(seq[:, 4].max() > 0.5)
     fire = float(seq[:, 5].max() > 0.5)
     nitro = float(seq[:, 3].max() > 0.5)
-    return np.array([steer, lon, drift, fire, nitro], np.float32), bool(seq[:, 6].max() > 0.5)
+    return np.array([steer, lon, drift, fire, nitro, 0.0], np.float32), bool(seq[:, 6].max() > 0.5)

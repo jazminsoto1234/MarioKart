@@ -1,0 +1,22 @@
+# DAgger MIXTO para la liga: todas las pistas (ver track_weights). Condiciones de manga (stk_agent league): 8 karts, Expert, 3 vueltas,
+# tux, salida en los puestos 0-3 y otros 3 "agentes" tux simulados (ppo_rl/rivals.py) en 3 de cada 4 entornos.
+# Parte del especialista de lighthouse (runs/ppo_rl/dagger_lh).
+run_name: dagger_mix
+ppo:
+  num_envs: 4
+env:
+  start_accel_tick: 246
+  skid_remap: true
+  kart: tux
+  # Desde 26-nov 08:40: lighthouse la conduce el especialista (agente con dos modelos), así que aquí solo
+  # lleva el 10 % (para que la cabeza `track` la siga reconociendo). El resto, en proporción a los episodios
+  # humanos que la clase grabó en cada pista (las que más usa el curso).
+  track_weights: {abyss: 57.0, black_forest: 47.0, candela_city: 31.0, cocoa_temple: 39.0, cornfield_crossing: 30.0, fortmagma: 19.0, gran_paradiso_island: 34.0, hacienda: 40.0, lighthouse: 57.7, minigolf: 22.0, olivermath: 13.0, ravenbridge_mansion: 20.0, sandtrack: 30.0, scotland: 39.0, snowmountain: 21.0, snowtuxpeak: 21.0, stk_enterprise: 12.0, volcano_island: 13.0, xr591: 21.0, zengarden: 21.0}
+  heldout_tracks: []
+  scenarios:
+    - {name: race3, quota: 0.75, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.0, max_seconds: 600, start_slots: [0, 1, 2, 3], rivals: 3}
+    - {name: race3_atras, quota: 0.25, num_karts: [8], difficulty: [2], laps: 3, items: true,
+       reverse_prob: 0.0, max_seconds: 600}
+session:
+  checkpoint_minutes: 15
