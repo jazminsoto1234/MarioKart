@@ -1,0 +1,78 @@
+{
+ "aim_base": 3.2924962292188305,
+ "aim_per_v": 0.4569868042022979,
+ "steer_gain": 2.990159815930849,
+ "apex": 0.4932331645608497,
+ "apex_kappa": 0.008,
+ "lat_acc": 35.19818200176248,
+ "brake_dec": 30.0,
+ "brake_margin": 4.1069522869324775,
+ "horizon_s": 3.082992433494763,
+ "drift_on": 0.9847495323721812,
+ "drift_off": 0.6019006947033004,
+ "drift_min_v": 22.0,
+ "nitro_steer": 0.27037036523394364,
+ "edge_gain": 0.9911961303774295,
+ "width_margin": 1.462548924410643,
+ "skid_mode": 1.0,
+ "skid_window_s": 1.0345626980096299,
+ "skid_start_frac": 0.3,
+ "skid_min_frac": 0.1260919311486462,
+ "skid_hold_frac": 0.19845985689459322,
+ "collect_reach": 2.9941364725755863,
+ "collect_range": 22.0,
+ "avoid_margin": 2.349763777143336,
+ "items_mode": 2.0,
+ "_tracks": {
+  "black_forest": {
+   "collect_reach": 0.0
+  },
+  "candela_city": {
+   "collect_reach": 0.0
+  },
+  "gran_paradiso_island": {
+   "collect_reach": 0.0
+  },
+  "lighthouse": {
+   "aim_base": 3.0,
+   "aim_per_v": 0.6424899802455967,
+   "steer_gain": 3.9687792780988165,
+   "apex": 0.6922954548455242,
+   "apex_kappa": 0.012409929183031701,
+   "lat_acc": 84.13944614353647,
+   "brake_dec": 19.666799120055995,
+   "brake_margin": 3.025455501972951,
+   "horizon_s": 2.4888533844318994,
+   "drift_on": 0.5353966235511515,
+   "drift_off": 0.5736199477793887,
+   "drift_min_v": 18.14412631921851,
+   "nitro_steer": 0.27461195234046276,
+   "edge_gain": 1.2220251377800135,
+   "width_margin": 1.8257931161126968,
+   "skid_mode": 1.0,
+   "skid_window_s": 0.946827446894406,
+   "skid_start_frac": 0.3718514467047289,
+   "skid_min_frac": -0.1,
+   "skid_hold_frac": 0.10303953806845777,
+   "collect_reach": 0.72316586589264,
+   "collect_range": 26.612841009971483,
+   "avoid_margin": 0.3275425138034539,
+   "items_mode": 2.0
+  },
+  "olivermath": {
+   "collect_reach": 0.0
+  },
+  "ravenbridge_mansion": {
+   "collect_reach": 0.0
+  },
+  "snowtuxpeak": {
+   "collect_reach": 0.0
+  },
+  "stk_enterprise": {
+   "collect_reach": 0.0
+  },
+  "zengarden": {
+   "collect_reach": 0.0
+  }
+ }
+}

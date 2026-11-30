@@ -38,3 +38,9 @@ runs/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Locales del proyecto
+ppo_rl/cache/
+ppo_rl/analysis/out/
+*.bak
+entrega/deep_prompting/

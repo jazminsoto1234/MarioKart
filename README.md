@@ -1,76 +1,62 @@
-# STK Agent
+# Deep Prompting — agente de SuperTuxKart (Proyecto final, Deep Learning UTEC)
 
-Toolkit for visual agents in SuperTuxKart using PySuperTuxKart2.
+Agente que conduce en SuperTuxKart **solo con las imágenes del juego** (72×128 px, 4 frames apilados, 15 decisiones
+por segundo). Red IMPALA-CNN de 1,88 M de parámetros entrenada con **DAgger** a partir de un conductor programado
+(maestro con información privilegiada que solo se usa durante el entrenamiento). Corre en CPU (0 GB de VRAM).
 
-It provides game interaction, human-data collection, dataset access, Gymnasium environments and evaluation. Learning algorithms and pretrained models are not included.
+## Entrega
 
-## Interface
+`entrega/deep_prompting.zip` es la carpeta que se envía al profesor:
 
-Policy observation: RGB with the game HUD.
-
-Actions: `steer`, `acceleration`, `brake`, `nitro`, `drift`, `fire`, `rescue`.
-
-Recorded episodes contain RGB at 30 FPS by default, actions and privileged numerical state at 60 Hz, plus static track geometry.
-
-## Install
-
-Python 3.11 is recommended.
-
-```text
-conda create -n stk python=3.11 -y
-conda activate stk
-python -m pip install --upgrade pip
-python -m pip install -e .
+```
+deep_prompting/
+  agent.json          nombre, archivo de entrada, clase y pesos
+  agent.py            clase Agent (solo usa act(rgb))
+  tuxnet/             red, preprocesado y acciones
+  weights/            3 redes de 7,5 MB: principal + especialista de lighthouse + especialista de 8 pistas difíciles
+  requirements.txt    torch>=2.0, numpy, pyyaml
 ```
 
-Verify the engine with one command:
+Al empezar la carrera la red principal reconoce la pista mirando la imagen y, si hay un especialista para ella,
+le cede el control.
+
+## Instalar (Windows o Linux, Python 3.11 de 64 bits)
 
 ```text
+python -m venv .venv
+.venv\Scripts\activate            (Linux: source .venv/bin/activate)
+python install.py                 instala el motor (native/wheels) y el toolkit stk_agent
+pip install torch tensorboard psutil
 python -m stk_agent doctor --engine --config configs/test_collect.json
 ```
 
-On Windows, the first engine check can prepare the native runtime automatically if the upstream wheel needs it. On Linux, PySuperTuxKart2 0.7.4 provides x86-64 `manylinux_2_34` wheels.
-
-## Human collection
-
-Controls are configured in `configs/keymap.yaml` or `configs/keymap.json`.
+## Ver correr al agente
 
 ```text
-python -m stk_agent collect --config configs/collect.json --keymap configs/keymap.yaml --group group_01 --driver driver_01 --out data/local
+python -c "import zipfile; zipfile.ZipFile('entrega/deep_prompting.zip').extractall('entrega')"
+stk-agent play entrega/deep_prompting/agent.json --config configs/evaluation.json --out runs/prueba --show
 ```
 
-`seed` and `player_slot` can be set to `"random"`. Each effective value is stored in `meta.json`.
+Cambia `"track"` y `"difficulty"` en `configs/evaluation.json` para otra pista o dificultad (0 fácil, 1 media,
+2 experto). `--show` abre la ventana del juego; el resultado queda en `runs/prueba/result.json`.
 
-List available tracks and karts:
+Varias carreras oficiales seguidas (puesto medio):
 
 ```text
-python -m stk_agent assets --config configs/collect.json
+python -m ppo_rl.official_eval entrega/deep_prompting/agent.json --tracks hacienda scotland --seeds 1 2 --out prueba
 ```
 
-Audit one episode or a complete collection:
+## Código del entrenamiento (`ppo_rl/`)
 
-```text
-python -m stk_agent audit data/local --out audit.json
-```
+| Archivo | Qué hace |
+|---|---|
+| `teacher.py`, `teacher_params.json` | conductor programado (maestro) que usa el estado privilegiado del juego |
+| `dagger.py`, `configs/dagger_*.yaml` | DAgger: el alumno conduce, el maestro etiqueta, se entrena con lo acumulado |
+| `model.py`, `features.py`, `preprocess.py` | red IMPALA-CNN, acciones y preprocesado de imagen |
+| `agent.py` | agente de despliegue (detección de pista + especialistas + rescate si se atasca) |
+| `official_eval.py`, `analysis/heat_eval.py` | evaluación contra los bots y en mangas contra otros agentes |
+| `make_entrega.py` | arma la carpeta de entrega desde checkpoints |
+| `ENTRENAMIENTO.md`, `PLAN_MEJORA.md` | registro completo de experimentos y resultados |
 
-## Gymnasium
-
-`STKPixelEnv` supports:
-
-- `render_mode=None`: no window.
-- `render_mode="rgb_array"`: `render()` returns the current RGB frame.
-- `render_mode="human"`: shows the policy view in a window.
-
-The environment can expose privileged state through `info` during training, but the policy observation remains RGB.
-
-## Episode files
-
-```text
-episode_id/
-  meta.json
-  rgb.mp4
-  data.h5
-  track.npz
-  checksums.json
-  READY.json
-```
+Los checkpoints de entrenamiento y los datos (decenas de GB) no están en el repo; los pesos finales están dentro del
+zip. Toolkit del curso: `src/stk_agent`, `configs/`; detalles del motor en `native/README.md`.

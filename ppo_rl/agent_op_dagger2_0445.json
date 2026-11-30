@@ -1,0 +1,17 @@
+{
+  "name": "op_dagger2_0445",
+  "entry": "agent.py",
+  "class": "Agent",
+  "config": {
+    "checkpoint": "../runs/ppo_rl/dagger2/policy_0445.pt",
+    "device": "cuda",
+    "decide_every": 2,
+    "stuck_seconds": 3.0,
+    "stuck_diff": 2.0,
+    "warmup_seconds": 8.0,
+    "ticks_per_call": 2,
+    "go_tick": 301,
+    "start_accel_tick": 246
+  }
+}
+
